@@ -1,0 +1,539 @@
+openapi: 3.1.0
+info:
+  title: Harbor Pay API
+  version: 1.0.0
+  summary: A sample payments API for a fictional company, written as a product-spec portfolio piece.
+  description: |
+    Harbor Pay is a fictional payment platform. This spec is a portfolio project: it shows the
+    product decisions behind a payments API (auth, idempotency, error design, webhooks, and an
+    AI-assisted decline explanation), not a production system. All data is synthetic.
+
+    **Money.** Amounts are integers in the currency's minor unit (cents for USD). Never floats.
+
+    **Card data.** The API never accepts raw card numbers. Clients send a `payment_method_token`
+    created by the client-side tokenization SDK, which keeps merchant servers out of PCI scope.
+
+    **Idempotency.** Every `POST` that moves money requires an `Idempotency-Key` header. Retrying
+    with the same key returns the original result instead of charging twice.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: https://api.sandbox.harborpay.example/v1
+    description: Sandbox (synthetic data, no real money)
+  - url: https://api.harborpay.example/v1
+    description: Production
+security:
+  - oauth2: []
+tags:
+  - name: Payments
+    description: Create, read and capture payments.
+  - name: Refunds
+    description: Return money to a customer.
+  - name: Insights
+    description: AI-assisted explanations that help merchants act on declines.
+paths:
+  /payments:
+    post:
+      tags: [Payments]
+      operationId: createPayment
+      summary: Create a payment
+      description: |
+        Authorizes a payment, and captures it immediately unless `capture` is `false`.
+        A declined payment is not an HTTP error: the call succeeds with `status: declined`
+        and a `decline_code`, because a decline is a normal business outcome.
+      security:
+        - oauth2: [payments:write]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePaymentRequest'
+            examples:
+              authorizeAndCapture:
+                summary: Authorize and capture $24.99
+                value:
+                  amount: 2499
+                  currency: USD
+                  payment_method_token: pmt_test_4f8a1c
+                  capture: true
+                  description: Order 10482
+                  metadata:
+                    order_id: '10482'
+      responses:
+        '201':
+          description: Payment created. Check `status` for the outcome.
+          headers:
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+              examples:
+                captured:
+                  summary: Approved and captured
+                  value:
+                    id: pay_01HZX3K9
+                    status: captured
+                    amount: 2499
+                    currency: USD
+                    captured_amount: 2499
+                    refunded_amount: 0
+                    decline_code: null
+                    description: Order 10482
+                    created_at: '2026-01-15T14:02:11Z'
+                declined:
+                  summary: Declined by the issuer
+                  value:
+                    id: pay_01HZX3KA
+                    status: declined
+                    amount: 2499
+                    currency: USD
+                    captured_amount: 0
+                    refunded_amount: 0
+                    decline_code: insufficient_funds
+                    description: Order 10483
+                    created_at: '2026-01-15T14:03:40Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /payments/{payment_id}:
+    get:
+      tags: [Payments]
+      operationId: getPayment
+      summary: Retrieve a payment
+      security:
+        - oauth2: [payments:read]
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+      responses:
+        '200':
+          description: The payment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /payments/{payment_id}/capture:
+    post:
+      tags: [Payments]
+      operationId: capturePayment
+      summary: Capture an authorized payment
+      description: Captures all or part of an authorized amount. Omit `amount` to capture the full amount.
+      security:
+        - oauth2: [payments:write]
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CaptureRequest'
+      responses:
+        '200':
+          description: The updated payment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /payments/{payment_id}/refunds:
+    post:
+      tags: [Refunds]
+      operationId: createRefund
+      summary: Refund a captured payment
+      description: |
+        Refunds all or part of the captured amount. The sum of refunds can never exceed
+        the captured amount.
+        Refunds above the merchant's review threshold are created as `pending` until a finance
+        approver approves them internally. Webhooks report the final result.
+      security:
+        - oauth2: [refunds:write]
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRefundRequest'
+      responses:
+        '201':
+          description: Refund created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Refund'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /payments/{payment_id}/decline-insight:
+    get:
+      tags: [Insights]
+      operationId: getDeclineInsight
+      summary: Explain a declined payment (AI-assisted)
+      description: |
+        Returns a plain-language explanation of why a payment was declined and what the merchant
+        should do next. Only available for payments with `status: declined`.
+
+        **How it works.** The `decline_code` is mapped to a fixed category and a fixed
+        `recommended_action` by deterministic rules. A language model only writes the
+        human-readable `explanation`, constrained to that category. It never receives card
+        data, customer names or other personal information, and it cannot change the
+        recommended action or `retry_safe`.
+
+        **Why.** Merchants lose revenue when support teams and checkout flows guess at what a
+        decline means. Retrying a hard decline can raise fraud flags, while giving up on a soft
+        decline loses a sale.
+      security:
+        - oauth2: [payments:read]
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+      responses:
+        '200':
+          description: The decline insight.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeclineInsight'
+              examples:
+                softDecline:
+                  value:
+                    payment_id: pay_01HZX3KA
+                    decline_code: insufficient_funds
+                    category: soft_decline
+                    recommended_action: ask_customer_for_other_method
+                    retry_safe: false
+                    explanation: The customer's bank declined this payment because the account did not have enough available funds. Ask them to use a different card or payment method.
+                    generated_by: ai_assisted
+                    model_version: explainer-2026-01
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+webhooks:
+  payment.updated:
+    post:
+      tags: [Payments]
+      operationId: paymentUpdatedWebhook
+      summary: A payment changed status
+      description: |
+        Sent when a payment is authorized, captured, declined or refunded. Each request carries a
+        `Harbor-Signature` header (HMAC-SHA256 of the raw body using your webhook secret) so you can
+        verify it came from Harbor Pay. Respond with any `2xx` within 10 seconds. Failed deliveries
+        are retried with exponential backoff for up to 72 hours. Events can arrive more than once
+        and out of order, so use `event.id` to deduplicate and `created_at` to order.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookEvent'
+      responses:
+        '200':
+          description: Event received.
+components:
+  securitySchemes:
+    oauth2:
+      type: oauth2
+      description: OAuth 2.0 client credentials. Tokens last 1 hour. Request only the scopes you need.
+      flows:
+        clientCredentials:
+          tokenUrl: https://auth.harborpay.example/oauth/token
+          scopes:
+            payments:read: Read payments and insights
+            payments:write: Create and capture payments
+            refunds:write: Create refunds
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: A unique value (a UUID is recommended) that makes retries safe. Keys expire after 24 hours.
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 64
+    PaymentId:
+      name: payment_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^pay_[A-Za-z0-9]+$'
+  headers:
+    RateLimitRemaining:
+      description: Requests left in the current window.
+      schema:
+        type: integer
+  responses:
+    BadRequest:
+      description: The request was malformed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Missing, expired or invalid access token, or the token lacks the required scope.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: No such resource.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    IdempotencyConflict:
+      description: The `Idempotency-Key` was already used with a different request body.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unprocessable:
+      description: The request was valid JSON but breaks a business rule, such as refunding more than was captured.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: Too many requests. Wait for the number of seconds in the `Retry-After` header.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServiceUnavailable:
+      description: A temporary internal problem, such as a database lock timeout. Safe to retry with the same `Idempotency-Key` after the number of seconds in the `Retry-After` header.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Currency:
+      type: string
+      description: ISO 4217 currency code.
+      pattern: '^[A-Z]{3}$'
+      examples: [USD]
+    CreatePaymentRequest:
+      type: object
+      required: [amount, currency, payment_method_token]
+      properties:
+        amount:
+          type: integer
+          minimum: 50
+          description: Amount in the minor unit of the currency.
+        currency:
+          $ref: '#/components/schemas/Currency'
+        payment_method_token:
+          type: string
+          description: Single-use token from the client-side SDK. Never send raw card numbers.
+        capture:
+          type: boolean
+          default: true
+          description: Set to `false` to authorize now and capture later.
+        description:
+          type: string
+          maxLength: 255
+        metadata:
+          type: object
+          description: Up to 20 key-value pairs for your own reference.
+          additionalProperties:
+            type: string
+            maxLength: 500
+    CaptureRequest:
+      type: object
+      properties:
+        amount:
+          type: integer
+          minimum: 1
+          description: Amount to capture. Defaults to the full authorized amount.
+    CreateRefundRequest:
+      type: object
+      required: [amount, reason]
+      properties:
+        amount:
+          type: integer
+          minimum: 1
+        reason:
+          type: string
+          enum: [requested_by_customer, duplicate, fraudulent, other]
+    Payment:
+      type: object
+      required: [id, status, amount, currency, created_at]
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum: [authorized, captured, declined, partially_refunded, refunded]
+        amount:
+          type: integer
+        currency:
+          $ref: '#/components/schemas/Currency'
+        captured_amount:
+          type: integer
+        refunded_amount:
+          type: integer
+        decline_code:
+          description: Set only when `status` is `declined`.
+          oneOf:
+            - $ref: '#/components/schemas/DeclineCode'
+            - type: 'null'
+        description:
+          type: [string, 'null']
+        created_at:
+          type: string
+          format: date-time
+    Refund:
+      type: object
+      required: [id, payment_id, amount, status, created_at]
+      properties:
+        id:
+          type: string
+        payment_id:
+          type: string
+        amount:
+          type: integer
+        reason:
+          type: string
+        status:
+          type: string
+          enum: [pending, succeeded, failed]
+        created_at:
+          type: string
+          format: date-time
+    DeclineCode:
+      type: string
+      description: Normalized decline reasons, mapped from the many codes that issuers and networks return.
+      enum:
+        - insufficient_funds
+        - do_not_honor
+        - expired_card
+        - incorrect_cvc
+        - invalid_card_number
+        - card_not_supported
+        - suspected_fraud
+        - velocity_exceeded
+        - issuer_unavailable
+    DeclineInsight:
+      type: object
+      required: [payment_id, decline_code, category, recommended_action, retry_safe, explanation, generated_by]
+      properties:
+        payment_id:
+          type: string
+        decline_code:
+          $ref: '#/components/schemas/DeclineCode'
+        category:
+          type: string
+          description: Set by deterministic rules, not by the model.
+          enum: [soft_decline, hard_decline, fraud_risk, technical_issue]
+        recommended_action:
+          type: string
+          description: Set by deterministic rules, not by the model.
+          enum:
+            - retry_later
+            - ask_customer_for_other_method
+            - ask_customer_to_fix_details
+            - contact_issuer
+            - do_not_retry
+        retry_safe:
+          type: boolean
+          description: Whether an automatic retry is safe. Always `false` for hard declines and fraud risk.
+        explanation:
+          type: string
+          description: Plain-language text written by the model, limited to the category above.
+        generated_by:
+          type: string
+          enum: [ai_assisted, rules_only]
+          description: '`rules_only` is returned when the model is unavailable, using a stored template instead.'
+        model_version:
+          type: string
+    WebhookEvent:
+      type: object
+      required: [id, type, created_at, data]
+      properties:
+        id:
+          type: string
+          description: Unique event ID. Use it to deduplicate.
+        type:
+          type: string
+          enum: [payment.authorized, payment.captured, payment.declined, payment.refunded]
+        created_at:
+          type: string
+          format: date-time
+        data:
+          $ref: '#/components/schemas/Payment'
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code:
+              type: string
+              description: Stable, machine-readable code. Safe to branch on.
+              examples: [invalid_request]
+            message:
+              type: string
+              description: Human-readable. Wording may change, so don't parse it.
+            param:
+              type: [string, 'null']
+              description: The field that caused the error, when there is one.
+            request_id:
+              type: string
+              description: Quote this ID when contacting support.

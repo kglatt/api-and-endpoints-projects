@@ -1,0 +1,392 @@
+openapi: 3.1.0
+info:
+  title: Harbor Pay Internal APIs
+  version: 1.0.0
+  summary: Internal service and admin APIs for a fictional payments platform, written as a product-spec portfolio piece.
+  description: |
+    These APIs are not available to merchants. They show how internal services and staff tools
+    connect to the payments platform without touching the database directly.
+
+    - **Service APIs** (risk, ledger) are called by other Harbor Pay services using short-lived
+      service identity tokens scoped to each caller.
+    - **Admin APIs** are used by support and finance tools with staff single sign-on and roles.
+      Every call is audited, and personal data is masked unless the role needs it.
+
+    Every request carries an `X-Request-Id` header, which is passed to stored procedures and
+    logs so one ID traces a request through every layer. All data is synthetic.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: https://internal.harborpay.example
+    description: Internal network only
+tags:
+  - name: Risk
+    description: Service-to-service risk decisions.
+  - name: Ledger
+    description: Read access to money movements for finance.
+  - name: Support
+    description: Staff search tools with masked data.
+  - name: Approvals
+    description: Dual-control approvals for sensitive actions.
+paths:
+  /internal/v1/risk/assessments:
+    post:
+      tags: [Risk]
+      operationId: createRiskAssessment
+      summary: Assess the risk of a payment before authorization
+      description: |
+        Called by the payments service after it has reserved the payment and before it calls the
+        acquirer. The caller sets a timeout of 300 ms. If there is no answer in time, the payments
+        service applies the merchant's configured fallback (default: `review`) and records that
+        the fallback was used. The request contains no raw card data or customer names.
+      security:
+        - serviceIdentity: [risk:assess]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RiskAssessmentRequest'
+            examples:
+              typical:
+                value:
+                  payment_id: pay_01HZX3K9
+                  merchant_id: mer_204
+                  amount: 2499
+                  currency: USD
+                  payment_method_fingerprint: fp_9c1e7a
+                  device_id_hash: dv_55ab10
+                  ip_country: US
+      responses:
+        '200':
+          description: The risk decision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiskAssessment'
+              examples:
+                review:
+                  value:
+                    payment_id: pay_01HZX3K9
+                    decision: review
+                    reason_codes: [velocity_exceeded]
+                    rules_version: risk-rules-2026-01
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /internal/v1/ledger/payments/{payment_id}/entries:
+    get:
+      tags: [Ledger]
+      operationId: listLedgerEntries
+      summary: List the ledger entries for a payment
+      description: Returns the debit and credit entries written for a payment, for finance reconciliation.
+      security:
+        - serviceIdentity: [ledger:read]
+        - staffSso: [finance]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/PaymentId'
+      responses:
+        '200':
+          description: The ledger entries, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [payment_id, entries]
+                properties:
+                  payment_id:
+                    type: string
+                  entries:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/LedgerEntry'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /internal/v1/payments:
+    get:
+      tags: [Support]
+      operationId: searchPayments
+      summary: Search payments for support
+      description: |
+        Searches payments across merchants. Results are masked by default. Roles with a documented
+        need can request unmasked fields, and every request is audited.
+      security:
+        - staffSso: [support]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: merchant_id
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [authorized, captured, declined, partially_refunded, refunded]
+        - name: created_from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: created_to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 25
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: A page of masked payments.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PaymentSummary'
+                  next_cursor:
+                    type: [string, 'null']
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /internal/v1/refunds/{refund_id}/approval:
+    post:
+      tags: [Approvals]
+      operationId: decideRefundApproval
+      summary: Approve or reject a pending refund
+      description: |
+        Refunds above the merchant's review threshold are created as `pending` by the external
+        API. A finance approver then decides here. **Dual control:** the approver can't be the
+        person who requested the refund, and refunds above the senior threshold need two
+        different approvers.
+      security:
+        - staffSso: [finance_approver]
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - name: refund_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefundDecision'
+      responses:
+        '200':
+          description: The decision was recorded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefundApprovalResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The refund is no longer pending, or the same approver already decided.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  securitySchemes:
+    serviceIdentity:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Short-lived token issued to a calling service by the internal identity provider, scoped to what that service needs.
+    staffSso:
+      type: openIdConnect
+      openIdConnectUrl: https://sso.harborpay.example/.well-known/openid-configuration
+      description: Staff sign-in with roles. Roles map to the scopes shown on each operation.
+  parameters:
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: true
+      description: Created by the API gateway and passed through every layer, including stored procedures and logs.
+      schema:
+        type: string
+    PaymentId:
+      name: payment_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^pay_[A-Za-z0-9]+$'
+  responses:
+    Unauthorized:
+      description: Missing, expired or invalid credentials.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: The caller is authenticated but doesn't have the scope or role for this operation.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: No such resource.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unprocessable:
+      description: The request was valid JSON but breaks a business rule.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    RiskAssessmentRequest:
+      type: object
+      required: [payment_id, merchant_id, amount, currency]
+      properties:
+        payment_id:
+          type: string
+        merchant_id:
+          type: string
+        amount:
+          type: integer
+          description: Amount in the minor unit of the currency.
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+        payment_method_fingerprint:
+          type: string
+          description: A one-way hash that identifies the payment method without exposing it.
+        device_id_hash:
+          type: string
+        ip_country:
+          type: string
+          description: ISO 3166-1 alpha-2 country code.
+    RiskAssessment:
+      type: object
+      required: [payment_id, decision, reason_codes, rules_version]
+      properties:
+        payment_id:
+          type: string
+        decision:
+          type: string
+          enum: [allow, review, block]
+        reason_codes:
+          type: array
+          description: An enumerated list, so dashboards and the decline explainer can rely on it.
+          items:
+            type: string
+            enum: [velocity_exceeded, device_mismatch, high_amount, country_mismatch, known_bad_fingerprint]
+        rules_version:
+          type: string
+    LedgerEntry:
+      type: object
+      required: [entry_id, account, direction, amount, currency, event, created_at]
+      properties:
+        entry_id:
+          type: string
+        account:
+          type: string
+          examples: [merchant_receivable]
+        direction:
+          type: string
+          enum: [debit, credit]
+        amount:
+          type: integer
+        currency:
+          type: string
+        event:
+          type: string
+          enum: [authorized, captured, refunded]
+        created_at:
+          type: string
+          format: date-time
+    PaymentSummary:
+      type: object
+      required: [id, merchant_id, status, amount, currency, created_at]
+      properties:
+        id:
+          type: string
+        merchant_id:
+          type: string
+        status:
+          type: string
+        amount:
+          type: integer
+        currency:
+          type: string
+        decline_code:
+          type: [string, 'null']
+        card_last4_masked:
+          type: string
+          description: Masked by default, for example `••••`. Only roles with a documented need see more.
+        created_at:
+          type: string
+          format: date-time
+    RefundDecision:
+      type: object
+      required: [decision]
+      properties:
+        decision:
+          type: string
+          enum: [approve, reject]
+        note:
+          type: string
+          maxLength: 500
+    RefundApprovalResult:
+      type: object
+      required: [refund_id, status, approvals_received, approvals_required]
+      properties:
+        refund_id:
+          type: string
+        status:
+          type: string
+          enum: [pending, succeeded, failed]
+        approvals_received:
+          type: integer
+        approvals_required:
+          type: integer
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            request_id:
+              type: string
