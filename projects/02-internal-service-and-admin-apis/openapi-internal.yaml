@@ -74,6 +74,8 @@ paths:
                     decision: review
                     reason_codes: [velocity_exceeded]
                     rules_version: risk-rules-2026-01
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -107,6 +109,8 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/LedgerEntry'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -170,6 +174,8 @@ paths:
                       $ref: '#/components/schemas/PaymentSummary'
                   next_cursor:
                     type: [string, 'null']
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -206,6 +212,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RefundApprovalResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -245,6 +253,12 @@ components:
         type: string
         pattern: '^pay_[A-Za-z0-9]+$'
   responses:
+    BadRequest:
+      description: The request was malformed, or the `X-Request-Id` header is missing.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     Unauthorized:
       description: Missing, expired or invalid credentials.
       content:
@@ -386,7 +400,13 @@ components:
           properties:
             code:
               type: string
+              description: Stable, machine-readable code. Safe to branch on.
             message:
               type: string
+              description: Human-readable. Wording may change, so don't parse it.
+            param:
+              type: [string, 'null']
+              description: The field that caused the error, when there is one.
             request_id:
               type: string
+              description: The `X-Request-Id` of the call, so one ID traces the request through every layer.

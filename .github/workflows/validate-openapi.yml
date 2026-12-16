@@ -1,4 +1,4 @@
-name: Validate OpenAPI specs
+name: Specs, sandbox and lineage checks
 
 on:
   push:
@@ -16,6 +16,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install openapi-spec-validator==0.9.0
+      - run: pip install openapi-spec-validator==0.9.0 pyyaml jsonschema
       - name: Validate every spec, operation names and license
         run: python3 .github/scripts/check_specs.py
+      - name: Sandbox contract and behaviour tests
+        run: python3 sandbox/run_tests.py
+      - name: Sandbox mutation checks (the tests must fail when something is broken)
+        run: python3 sandbox/ci_check.py
+      - name: Lineage map matches the specs and the sandbox
+        run: python3 projects/03-endpoints-to-stored-procedures-and-systems/lineage/check_lineage.py
+      - name: Lineage mutation checks
+        run: python3 projects/03-endpoints-to-stored-procedures-and-systems/lineage/ci_check.py

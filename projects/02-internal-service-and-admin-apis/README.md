@@ -13,6 +13,7 @@ Internal teams need to search payments, check the ledger, assess risk and approv
 | File | What it is |
 | --- | --- |
 | [`openapi-internal.yaml`](openapi-internal.yaml) | Internal service and admin APIs in OpenAPI 3.1 |
+| [`../../sandbox`](../../sandbox/README.md) | A small working version of these APIs, with contract tests and tests for masking, audit and dual control |
 
 ## Endpoints
 
