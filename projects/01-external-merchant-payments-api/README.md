@@ -14,6 +14,7 @@ Merchants lose sales at the payment step for reasons that are hard to see: retri
 | --- | --- |
 | [`PRD.md`](PRD.md) | Problem, users, requirements, metrics, risks and rollout plan |
 | [`openapi.yaml`](openapi.yaml) | The merchant-facing API in OpenAPI 3.1: paste it into [Swagger Editor](https://editor.swagger.io) to browse it |
+| [`../../sandbox`](../../sandbox/README.md) | A small working version of this API and project 2's, with contract tests that check every response against `openapi.yaml` |
 
 ## Key product decisions
 
@@ -38,7 +39,7 @@ Details and guardrails are in section 6 of the [PRD](PRD.md).
 
 ## What I'd do next
 
-- Add a Postman collection and sandbox test tokens for each decline code
+- Add a Postman collection. The [sandbox](../../sandbox/README.md) already has test tokens for each decline code (`pmt_test_decline_<code>`)
 - Write a decline-recovery metric definition and a dashboard spec
 - Add a short integration guide: first payment in 30 minutes
 

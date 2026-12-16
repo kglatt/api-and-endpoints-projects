@@ -52,6 +52,8 @@ Merchants lose sales at the payment step for reasons that are hard to see and ha
 | R9 | AI-assisted decline insight (see section 6) | Should |
 | R10 | Sandbox with test tokens that trigger each decline code | Should |
 
+R1 to R10 have a working model in the [sandbox](../../sandbox/README.md), checked against `openapi.yaml` by contract tests. It is a smoke-tested model on synthetic data, not a payments system. The explainer behind R9 is a stub, so it tests the guardrails, not the quality of a real model's wording.
+
 ## 6. AI-assisted decline insight
 
 **What:** `GET /payments/{id}/decline-insight` returns a category, a recommended action, a `retry_safe` flag and a short plain-language explanation.

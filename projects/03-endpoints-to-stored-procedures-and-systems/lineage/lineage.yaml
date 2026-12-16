@@ -1,0 +1,293 @@
+# Lineage map for Harbor Pay: from each endpoint to the procedures, tables, events and consumers behind it.
+#
+# Some of this file is checked against the running sandbox and the two OpenAPI specs (see README.md):
+#   checked   endpoints, procedures, the tables each procedure reads and writes, events, table columns, API fields
+#   declared  validation notes, owners, reports, tools, docs. Nothing can check these, so they can go stale.
+#
+# Harbor Pay is fictional. Names of reports, tools and teams are examples.
+
+layers:                      # the ten places a change can land (section 7 of the project README)
+  - {id: contract,   name: External contract,      owner: "Product, docs"}
+  - {id: validation, name: Validation,             owner: Payments service}
+  - {id: procedure,  name: Stored procedure,       owner: Platform and data}
+  - {id: table,      name: Table,                  owner: Platform and data}
+  - {id: downstream, name: Acquirer and risk mapping, owner: Payments service}
+  - {id: events,     name: Events and webhooks,    owner: "Payments service, docs"}
+  - {id: reporting,  name: Reporting,              owner: Data and analytics}
+  - {id: tools,      name: Admin API and tools,    owner: Tooling}
+  - {id: sdk_docs,   name: "SDKs, sandbox and docs", owner: Developer experience}
+  - {id: rollout,    name: Rollout,                owner: Product}
+
+# ---------------------------------------------------------------- endpoints (checked)
+# Method, path and surface come from the specs. `procedures` and `calls` must equal what the sandbox did.
+# calls: proc names are listed separately; `internal:` is another Harbor Pay API, `ext:` is an outside system.
+endpoints:
+  createPayment:
+    procedures: [usp_Payment_Create, usp_Payment_RecordAuthResult]
+    calls: [ext:acquirer, internal:createRiskAssessment]
+    validation: Amount, currency and token checks in the payments service. Acquirer-specific rules live here too.
+  getPayment:
+    procedures: [usp_Payment_Get]
+    calls: []
+    validation: Merchant comes from the token, never from the request.
+  capturePayment:
+    procedures: [usp_Payment_Capture]
+    calls: []
+    validation: Only authorized payments, and never more than the authorized amount.
+  createRefund:
+    procedures: [usp_Refund_Create]
+    calls: []
+    validation: Reason enum and amount checks in the service. The cap and the approval threshold are enforced in the procedure.
+  getDeclineInsight:
+    procedures: [usp_Payment_GetDeclineContext]
+    calls: [ext:explainer]
+    validation: Only declined payments. Only the decline code and category reach the explainer.
+  createRiskAssessment:
+    procedures: []
+    calls: []
+    validation: Service identity token with scope risk:assess. Rules run in the risk service.
+  listLedgerEntries:
+    procedures: [usp_Audit_Write, usp_Ledger_ListByPayment]
+    calls: []
+    validation: Finance role or a service token. Every call is audited.
+  searchPayments:
+    procedures: [usp_Audit_Write, usp_Payment_Search]
+    calls: []
+    validation: Support role. Results are masked by default and every call is audited.
+  decideRefundApproval:
+    procedures: [usp_Audit_Write, usp_Refund_Decide]
+    calls: []
+    validation: Approver role. The approver cannot be the requester.
+
+# Background jobs that use procedures but are not an endpoint.
+workers:
+  webhook_dispatcher:
+    procedures: [usp_Outbox_ClaimDue, usp_Outbox_Record]
+    note: Reads due events from the outbox, signs and delivers them, records the outcome with backoff and dead-lettering.
+
+# Operations the sandbox serves that are not in the specs (checked so they stay deliberate).
+sandbox_only_operations: [oauthToken]
+
+# ---------------------------------------------------------------- procedures (checked)
+# reads and writes must equal the tables SQLite reports each procedure touched. emits must equal the event types it wrote.
+procedures:
+  usp_Payment_Create:
+    guarantees: One payment per idempotency key.
+    reads: [idempotency_keys]
+    writes: [idempotency_keys, payments]
+    emits: []
+  usp_Payment_RecordAuthResult:
+    guarantees: Outcome, ledger entries, event and idempotency response are written together.
+    reads: [payments]
+    writes: [idempotency_keys, ledger_entries, outbox, payments]
+    emits: [payment.authorized, payment.captured, payment.declined]
+  usp_Payment_Get:
+    guarantees: A merchant can never read another merchant's payment.
+    reads: [payments]
+    writes: []
+    emits: []
+  usp_Payment_Capture:
+    guarantees: Only authorized payments, never more than the authorized amount.
+    reads: [idempotency_keys, payments]
+    writes: [idempotency_keys, ledger_entries, outbox, payments]
+    emits: [payment.captured]
+  usp_Refund_Create:
+    guarantees: Refunds never exceed the captured amount, even under concurrent requests.
+    reads: [idempotency_keys, merchants, payments, refunds]
+    writes: [idempotency_keys, ledger_entries, outbox, payments, refunds]
+    emits: [payment.refunded]
+  usp_Payment_GetDeclineContext:
+    guarantees: Only the decline code and category leave the database, no personal data.
+    reads: [payments]
+    writes: []
+    emits: []
+  usp_Ledger_ListByPayment:
+    guarantees: Read-only view of the entries for one payment.
+    reads: [ledger_entries, payments]
+    writes: []
+    emits: []
+  usp_Payment_Search:
+    guarantees: Masked results only.
+    reads: [payments]
+    writes: []
+    emits: []
+  usp_Refund_Decide:
+    guarantees: Approver differs from requester. The refund applies only when enough approvers agree.
+    reads: [payments, refund_approvals, refunds]
+    writes: [ledger_entries, outbox, payments, refund_approvals, refunds]
+    emits: [payment.refunded]
+  usp_Audit_Write:
+    guarantees: Who, what and when for every admin call.
+    reads: []
+    writes: [audit_log]
+    emits: []
+  usp_Outbox_ClaimDue:
+    guarantees: Only events whose retry time has passed are handed out.
+    reads: [outbox]
+    writes: []
+    emits: []
+  usp_Outbox_Record:
+    guarantees: Delivery outcome, attempt count and next retry time are saved together.
+    reads: [outbox]
+    writes: [outbox]
+    emits: []
+
+# ---------------------------------------------------------------- events (checked)
+events:
+  payment.authorized: {emitted_by: [usp_Payment_RecordAuthResult]}
+  payment.captured:   {emitted_by: [usp_Payment_Capture, usp_Payment_RecordAuthResult]}
+  payment.declined:   {emitted_by: [usp_Payment_RecordAuthResult]}
+  payment.refunded:   {emitted_by: [usp_Refund_Create, usp_Refund_Decide]}
+
+# ---------------------------------------------------------------- tables (checked)
+# Every column in the sandbox is either named by a field below or listed here as internal, with a reason.
+tables:
+  merchants:
+    owner: Platform and data
+    internal_columns:
+      id: Merchant identity, taken from the token.
+      name: Merchant configuration, managed outside these APIs.
+      country: Merchant configuration, managed outside these APIs.
+      review_threshold: Refund amount above which approval is needed. Merchant configuration.
+      senior_threshold: Refund amount above which two approvers are needed. Merchant configuration.
+  idempotency_keys:
+    owner: Platform and data
+    internal_columns:
+      merchant_id: Scopes the key to one merchant.
+      key: The Idempotency-Key header.
+      fingerprint: Hash of the request, to detect a key reused with a different body.
+      status_code: Saved response status for replays.
+      response: Saved response body for replays.
+      created_at: Starts the 24 hour expiry.
+  payments:
+    owner: Platform and data
+    internal_columns:
+      risk_fallback_used: Whether the risk timeout fallback applied. Read by reporting, never exposed.
+  refunds:
+    owner: Platform and data
+    internal_columns:
+      merchant_id: Taken from the payment. Used for tenant isolation.
+      requested_by: Who asked for the refund. Used for dual control.
+  refund_approvals:
+    owner: Platform and data
+    internal_columns:
+      refund_id: Path parameter of the approval endpoint.
+      approver: Taken from the staff token.
+      created_at: When the decision was made.
+  ledger_entries:
+    owner: Finance operations
+    internal_columns:
+      payment_id: Path parameter of the ledger endpoint.
+  outbox:
+    owner: Platform and data
+    internal_columns:
+      seq: Delivery order.
+      merchant_id: Which merchant's webhook endpoint receives the event.
+      status: Delivery state, pending, delivered or dead.
+      attempts: Delivery attempts so far.
+      next_attempt_at: When the next retry is due.
+  audit_log:
+    owner: Security and compliance
+    internal_columns:
+      id: Row identity.
+      actor: Who made the call.
+      role: Which role they used.
+      action: What they did.
+      target: What they did it to.
+      request_id: Ties the row to the request trace.
+      created_at: When it happened.
+
+# ---------------------------------------------------------------- fields (checked)
+# Every property of every schema in the two specs. Exactly one of:
+#   column     table.column that stores it (note: how it is stored if not as sent)
+#   derived    computed from other data, with how
+#   transient  accepted or returned but not stored, with why
+fields:
+  # External: requests
+  CreatePaymentRequest.amount:               {column: payments.amount}
+  CreatePaymentRequest.currency:             {column: payments.currency}
+  CreatePaymentRequest.payment_method_token: {column: payments.payment_method_fingerprint, note: Hashed. The token itself is never stored.}
+  CreatePaymentRequest.capture:              {transient: Chooses whether capture runs now. Shown afterwards by the payment status.}
+  CreatePaymentRequest.description:          {column: payments.description}
+  CreatePaymentRequest.metadata:             {column: payments.metadata}
+  CaptureRequest.amount:                     {column: payments.captured_amount}
+  CreateRefundRequest.amount:                {column: refunds.amount}
+  CreateRefundRequest.reason:                {column: refunds.reason}
+  # External: responses
+  Payment.id:                                {column: payments.id}
+  Payment.status:                            {column: payments.status}
+  Payment.amount:                            {column: payments.amount}
+  Payment.currency:                          {column: payments.currency}
+  Payment.captured_amount:                   {column: payments.captured_amount}
+  Payment.refunded_amount:                   {column: payments.refunded_amount}
+  Payment.decline_code:                      {column: payments.decline_code}
+  Payment.description:                       {column: payments.description}
+  Payment.created_at:                        {column: payments.created_at}
+  Refund.id:                                 {column: refunds.id}
+  Refund.payment_id:                         {column: refunds.payment_id}
+  Refund.amount:                             {column: refunds.amount}
+  Refund.reason:                             {column: refunds.reason}
+  Refund.status:                             {column: refunds.status}
+  Refund.created_at:                         {column: refunds.created_at}
+  DeclineInsight.payment_id:                 {column: payments.id}
+  DeclineInsight.decline_code:               {column: payments.decline_code}
+  DeclineInsight.category:                   {derived: Rules table keyed by the decline code.}
+  DeclineInsight.recommended_action:         {derived: Rules table keyed by the decline code.}
+  DeclineInsight.retry_safe:                 {derived: Rules table keyed by the decline code.}
+  DeclineInsight.explanation:                {derived: Written by the explainer, or a stored template if it fails.}
+  DeclineInsight.generated_by:               {derived: Says whether the explainer or the template wrote the text.}
+  DeclineInsight.model_version:              {derived: Reported by the explainer.}
+  WebhookEvent.id:                           {column: outbox.event_id}
+  WebhookEvent.type:                         {column: outbox.type}
+  WebhookEvent.created_at:                   {column: outbox.created_at}
+  WebhookEvent.data:                         {column: outbox.payload, note: A Payment, saved as JSON when the event is written.}
+  Error.error:                               {derived: Built by the service from the database result code and the request ID.}
+  # Internal
+  RiskAssessmentRequest.payment_id:                  {column: payments.id}
+  RiskAssessmentRequest.merchant_id:                 {column: payments.merchant_id}
+  RiskAssessmentRequest.amount:                      {column: payments.amount}
+  RiskAssessmentRequest.currency:                    {column: payments.currency}
+  RiskAssessmentRequest.payment_method_fingerprint:  {column: payments.payment_method_fingerprint}
+  RiskAssessmentRequest.device_id_hash:              {transient: Sent to the risk service, not stored by the payments service.}
+  RiskAssessmentRequest.ip_country:                  {transient: Sent to the risk service, not stored by the payments service.}
+  RiskAssessment.payment_id:                         {column: payments.id}
+  RiskAssessment.decision:                           {column: payments.risk_decision}
+  RiskAssessment.reason_codes:                       {transient: Returned to the caller only. Reporting cannot see them until a column stores them.}
+  RiskAssessment.rules_version:                      {transient: Returned to the caller only.}
+  LedgerEntry.entry_id:                              {column: ledger_entries.entry_id}
+  LedgerEntry.account:                               {column: ledger_entries.account}
+  LedgerEntry.direction:                             {column: ledger_entries.direction}
+  LedgerEntry.amount:                                {column: ledger_entries.amount}
+  LedgerEntry.currency:                              {column: ledger_entries.currency}
+  LedgerEntry.event:                                 {column: ledger_entries.event}
+  LedgerEntry.created_at:                            {column: ledger_entries.created_at}
+  PaymentSummary.id:                                 {column: payments.id}
+  PaymentSummary.merchant_id:                        {column: payments.merchant_id}
+  PaymentSummary.status:                             {column: payments.status}
+  PaymentSummary.amount:                             {column: payments.amount}
+  PaymentSummary.currency:                           {column: payments.currency}
+  PaymentSummary.decline_code:                       {column: payments.decline_code}
+  PaymentSummary.card_last4_masked:                  {derived: A fixed mask. No card digits are stored in the sandbox.}
+  PaymentSummary.created_at:                         {column: payments.created_at}
+  RefundDecision.decision:                           {column: refund_approvals.decision}
+  RefundDecision.note:                               {column: refund_approvals.note}
+  RefundApprovalResult.refund_id:                    {column: refunds.id}
+  RefundApprovalResult.status:                       {column: refunds.status}
+  RefundApprovalResult.approvals_received:           {derived: Count of approving rows in refund_approvals.}
+  RefundApprovalResult.approvals_required:           {column: refunds.approvals_required}
+
+# ---------------------------------------------------------------- consumers (declared)
+# Nothing in the sandbox can check these. They are the part of the map most likely to go stale.
+consumers:
+  reports:
+    - {id: payment_success_dashboard, name: Payment success and decline dashboard, reads: [payments], owner: Data and analytics}
+    - {id: reconciliation_report,     name: Daily ledger reconciliation,           reads: [ledger_entries, payments], owner: Finance operations}
+    - {id: refund_ageing_report,      name: Pending refund ageing,                 reads: [refunds, refund_approvals], owner: Finance operations}
+    - {id: webhook_health_dashboard,  name: Webhook delivery health,               reads: [outbox], owner: Platform and data}
+    - {id: access_review_report,      name: Admin access review,                   reads: [audit_log], owner: Security and compliance}
+  tools:
+    - {id: support_console, name: Support console, calls: [searchPayments], owner: Tooling}
+    - {id: finance_console, name: Finance console, calls: [listLedgerEntries, decideRefundApproval], owner: Tooling}
+  docs:
+    - {id: api_reference,     name: API reference and examples, covers: external, owner: Developer experience}
+    - {id: internal_handbook, name: Internal API handbook,      covers: internal, owner: Developer experience}

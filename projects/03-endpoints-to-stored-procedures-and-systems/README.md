@@ -151,6 +151,8 @@ Example: add an optional `statement_descriptor` field to `POST /v1/payments`.
 
 A one-line API change touches ten places. This table is the artifact I'd keep next to any endpoint change.
 
+It is also runnable. [`lineage/`](lineage/README.md) holds a machine-readable map from each endpoint to its procedures, tables, events and consumers, a script that prints this table for any new field (see a [sample](lineage/SAMPLE_IMPACT.md)), and a check that fails when the map stops matching the specs or the [sandbox](../../sandbox/README.md). The endpoints, procedures, tables, events and fields are checked. Owners, reports and tools are declared and can go stale.
+
 ## 8. Observability across the layers
 
 The gateway creates a `request_id`, and it travels through the service, the risk call, the stored procedure parameters and the acquirer logs. It comes back in every error body and webhook, so one ID traces a request through the whole chain.
