@@ -1,5 +1,7 @@
 # API and Endpoints Projects
 
+[![Validate OpenAPI specs](https://github.com/kglatt/api-and-endpoints-projects/actions/workflows/validate-openapi.yml/badge.svg)](https://github.com/kglatt/api-and-endpoints-projects/actions/workflows/validate-openapi.yml)
+
 Three product specs about the part of a platform most people never see: the APIs and endpoints, and the chain of systems behind them. They use a fictional payments company, Harbor Pay, and answer one question: how do you design, connect and change APIs safely when many systems and teams depend on them?
 
 > **Status: product specs.** Each project has requirements, contracts, design decisions and risks. They are not deployed systems. The company is fictional, all data is synthetic and every number is an example target.
